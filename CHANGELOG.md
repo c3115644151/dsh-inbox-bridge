@@ -1,3 +1,9 @@
+## 未发布（等确认后定版本号）
+
+- **更新提示变成可点的动作。** 症状（用户报告）：面板只写「有新版本 x.y.z」，没有任何入口，用户必须自己判断该在哪个目录、用哪个包管理器、带什么参数；而 DSH 托管 profile 后这些都不在文档能覆盖的范围内。改动：`status.json` 新增 `updateJob`；页面新增 `UpdateRow`（四态：可更新 / 安装中 / 已安装 / 失败），按钮触发 `set=update`；Host 的 `startUpdate` 扫描 `~/.dsh/profiles/*/package.json` 找出加载本插件的 profile（有 `node_modules/dsh-inbox-bridge` 实体路径与当前代码一致者优先），用**客户端自带**的 node + pnpm 执行 `pnpm add dsh-inbox-bridge@<版本> --config.minimum-release-age=0`，客户端无 pnpm 时退回 `npm install`；**不重启**，文案与日志都写「重启 DSH 后生效」。证据：`npm run verify` **175 通过** + `docs:check` + `verify:install`；新增 `client.test.mjs` 三态断言与宿主侧 `the update runs through the client's own pnpm…`、`the profile that loads this checkout is the one an update may touch`；反向验证——把 `h(UpdateRow, …)` 换成 `null`，前者立刻红（`the update button was not rendered`）；令 `runtimeBinaries` 永不发现 pnpm，后者立刻红。过程中 `UpdateRow` 一开始写在缺少 `busy` 的作用域（与 3.3.2 同因），由客户端测试先拦下，未进入发布。
+- **发布节奏成为可执行的闸门。** 症状（用户报告）：版本号增长过快，同一件事的多轮小修各发一版，等于让用户当回归测试。改动：`scripts/release.mjs` 在非 `feat` 版本且距上一次 release 提交不足 3 小时时停下，要求 `--allow-early "<为什么不能等>"`，理由打印在日志里；窗口由 `INBOX_RELEASE_MIN_GAP_MINUTES` 调整。口径同步写进 `AGENTS.md`：「版本号是批次的承诺，不是编辑的收据」。证据：用真实历史核对判据——上次发布提交 `2026-12-02T23:42:34+08:00`，间隔 94 分钟，此时 patch 发布会先停。
+- 口径同轮更新：`docs/configuration.md` 新增「页面上的『更新』按钮」（执行的命令、选目录与选包管理器的规则、不重启、已知失败情形），`docs/how-it-works.md` 的承诺表改为「点按钮即安装；重启归用户」。
+
 ## 3.5.1
 
 - **修复 3.5.0 引入的一条 CI 红灯：新增断言只认中文文案。** 症状：3.5.0 的 `test (ubuntu-latest)` 与 `test (windows-latest)` 在 `the takeover row offers detection, and every label it draws is a real string` 上失败，报 `the detect button was not rendered`；本地（zh）通过，CI（en-US）失败。根因：断言写死了「检测本地仓库」，而按钮文案随宿主语言切换。改动：断言同时接受 `检测本地仓库` 与 `detect`，与 PR #13 恢复 pending 标签时的跨 locale 写法一致。证据：本地 `node --test client.test.mjs` 3 条通过；反向验证——把两种语言的 `detect` 文案都改成占位串，该断言立刻失败（`the detect button was not rendered`），还原后通过。
