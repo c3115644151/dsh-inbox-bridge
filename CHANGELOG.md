@@ -1,3 +1,12 @@
+## 未发布（等确认后定版本号）
+
+- **接管仓库在重启后不再被清空。** 症状（用户报告）：B 机上接管过的仓库每次重启 DSH 后清空，最初那条删除后再也回不来，于是没有会话维护任何仓库。根因：宿主关闭时逐条销毁会话上下文，与「用户关闭该会话」走同一条析构路径，而析构函数把该会话的订阅从覆盖层删掉——每次重启等于删一遍清单；会话 id 又不适合当记账单位（关闭会话、重启宿主、同目录新开对话都会换 id）。改动：手动接管同时记在会话名下（`sessionRepos`）与工作区名下（`workspaceRepos[<cwd>]`）；会话注册时若无自己的清单则继承工作区记录；析构只释放会话独占的部分（`subscriptionAfterClose`）。自动接管保持会话级，不扩散到同目录的其他会话。证据：新增「a takeover made from the panel outlives the session that made it」等 4 条测试；反向验证——把「保留工作区记录」改回「一律删除」，该测试立刻红。决策见 `docs/decisions.md` D-024。
+- **新增「检测本地仓库」。** 面板接管区旁边一个按钮，读取本机已打开工作区指向的仓库（`git remote get-url origin`），列出候选并标注是否已接管，由使用者逐条决定（`set=detect`，只读）。证据：`detectCandidates` 单测（真实临时 git 仓库）+ 客户端渲染断言（按钮存在、无 `undefined` 文案）。
+- **送达但未处理的事实，在回合结束时再提一次。** 症状（用户报告）：仓库里别人的 PR 一天没送到；恢复归属后一分钟内送达，但当时会话正在长回合中，判据为 `no wakeup: not-idle`，消息只被注入，队列记为 `delivered`，没有任何行动。改动：会话转入空闲时，本次轮询带 `reRaise`（`INBOX_RE_RAISE`），`classify` 把「已送达、未处理、仅投递一次」的事实按到期处理，交由六道门决定是否真正开一轮；投递总数仍以两次为上限，之后按 6 小时窗口收口。证据：新增「the first delivery is due again when a turn ends without an ack」，覆盖未到期、重提、上限与 pending 不受影响四种情形。
+- **CI 失败以作业为准，取消不算失败。** 症状：一条定时运行的 run 结论为 `failure`，但作业全部是 success 或 cancelled（GitHub 在某作业被取消时会把整条 run 标成失败），于是产生了误报。改动：`runVerdict(jobs)` 在 run 结论为 `failure` 时读取作业；没有任何 `failure`/`timed_out`/`startup_failure`/`action_required` 作业则不产生事件；作业列表读不到时保持原判据。证据：新增「a run whose jobs were all cancelled is not a failure」，同时覆盖真失败仍报、读取失败仍报两种边界。
+- **文本口径改为书面语。** `README.md` / `README.en.md` 的引言与能力说明、`docs/how-it-works.md` 与 `docs/configuration.md` 的新增段落，统一为陈述式表述，不使用第二人称劝告与评价性修饰。
+- 测试并入 PR #13 的跨 locale 断言（`test: restore the pending-label assertion`），`npm run verify` **172 通过** + `docs:check` + `verify:install` 全绿。
+
 ## 3.4.2
 
 - **「一键补」的设备码不再随面板消失。** 症状（PR #12 报告，本机 3.3.x 起一直存在）：点了「一键补」，码出来了；人切去浏览器同意，面板因为失去焦点而卸载，`SetupList` 的 `fix` 是组件本地状态，随之消失；再点一次，Host 又起一个 `gh auth refresh`，给出的是**另一个码**，而第一个进程还在等——按钮停在「已发出…」，屏幕上没有可用的码。改了什么：设备流的所有权移到 Host（`createScopeFixer`：一个进程、一份最后答案、一个 `pending` 标志），通过 `status.json` 的 `setupFix` 下发给页面；页面只留「正在点」这个瞬时状态，码从 `setupFix` 读，所以重开面板会拿回同一个码，重复点会加入进行中的请求或复用还在运行的子进程。`gh` 始终不打印码时，子进程被杀掉、行上写出原因，而不是让按钮一直禁用。证据：`npm test` **165 全绿**；**反向验证**——新测试「a device code fetched by the Host is still on screen when the panel reopens」对 3.4.1 的 `client.js` 立刻红（重开的面板里没有那个码），把 `createScopeFixer` 的两条复用分支关掉，宿主侧「a second click reuses the device flow that is still waiting」「two clicks before the code arrive share one gh process」两条同时红；`docs:check` ok。
