@@ -238,6 +238,12 @@ test("a device code fetched by the Host is still on screen when the panel reopen
     strings.some((line) => line.includes("94CD-B4B5")),
     `the device code was not restored: ${strings.join(" | ")}`,
   );
+  assert.ok(
+    strings.some(
+      (line) => line.includes("已发出…") || line.includes("asked…"),
+    ),
+    `the pending label was not shown: ${strings.join(" | ")}`,
+  );
   const button = nodes.find(
     (node) => node.type === "button" && String(node.props?.title ?? "").includes("gh auth refresh"),
   );
