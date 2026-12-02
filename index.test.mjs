@@ -27,18 +27,29 @@ function git(cwd, args) {
  * Windows refuses to remove a directory while a just-spawned child still holds
  * it as its cwd (EBUSY/EPERM). The poll child outlives our assertion by a few
  * milliseconds, so cleanup retries instead of failing an otherwise green test.
+ *
+ * One second of retries was not enough on a shared Windows runner (`test
+ * (windows-latest)` failed on a busy temp directory in 3.6.0 while the assertion
+ * itself passed). A temp directory that outlives the test is the runner's problem,
+ * not the product's: retry for six seconds, then say so once and leave it.
  */
 function removeTree(dir) {
-  for (let attempt = 0; attempt < 20; attempt += 1) {
+  const locked = (error) => error.code === "EBUSY" || error.code === "EPERM" || error.code === "ENOTEMPTY";
+  for (let attempt = 0; attempt < 120; attempt += 1) {
     try {
       rmSync(dir, { recursive: true, force: true });
       return;
     } catch (error) {
-      if (error.code !== "EBUSY" && error.code !== "EPERM" && error.code !== "ENOTEMPTY") throw error;
+      if (!locked(error)) throw error;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
     }
   }
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch (error) {
+    if (!locked(error)) throw error;
+    console.warn(`left ${dir} behind: the runner kept it open (${error.code})`);
+  }
 }
 
 function withRepos(run) {
