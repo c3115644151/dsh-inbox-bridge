@@ -104,7 +104,34 @@ run("git", ["fetch", "origin", "main"], { quiet: true });
 const behind = run("git", ["rev-list", "--count", "HEAD..origin/main"], { quiet: true }).trim();
 if (behind !== "0") stop(`main is ${behind} commit(s) behind origin/main; pull first`);
 
-// 2. The changelog carries the notes a human wrote.
+// 2. One batch, one version. A version number is a promise about a batch of
+// changes, not a receipt for each edit: releasing again within hours of the last
+// one means the previous release shipped work nobody had used yet, and users are
+// asked to upgrade for every intermediate state. A patch release inside the
+// window needs `--allow-early "<why>"`, and the reason is printed — the point is
+// not to forbid a hotfix, it is to make "release now" a decision with a reason.
+const EARLY_MINUTES = Number(process.env.INBOX_RELEASE_MIN_GAP_MINUTES ?? 180);
+const allowEarly = value("--allow-early");
+const lastReleaseAt = (() => {
+  try {
+    const stamp = run("git", ["log", "-1", "--format=%cI", "--grep=^chore: release "], { quiet: true }).trim();
+    return stamp ? Date.parse(stamp) : null;
+  } catch {
+    return null;
+  }
+})();
+if (type !== "feat" && lastReleaseAt && !dryRun) {
+  const minutes = Math.round((Date.now() - lastReleaseAt) / 60_000);
+  if (minutes >= 0 && minutes < EARLY_MINUTES && !allowEarly) {
+    stop(
+      `the previous release was ${minutes} minute(s) ago (the window is ${EARLY_MINUTES}); ` +
+        "collect the work into one batch, or pass --allow-early \"<why this cannot wait>\"",
+    );
+  }
+  if (minutes < EARLY_MINUTES) log(`early release allowed: ${allowEarly}`);
+}
+
+// 3. The changelog carries the notes a human wrote.
 const changelogPath = join(root, "CHANGELOG.md");
 const changelog = readFileSync(changelogPath, "utf8");
 if (!changelog.includes(PENDING_HEADING)) {

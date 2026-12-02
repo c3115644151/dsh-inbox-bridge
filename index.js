@@ -19,7 +19,8 @@
  */
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseOauthScopes } from "./scripts/github-inbox.mjs";
@@ -647,6 +648,116 @@ export function detectCandidates(agents = [], options = {}, cache = new Map(), n
 }
 
 /**
+ * The `pnpm` and `node` that belong to the running client, or `null` for each
+ * when this is not the desktop app. A profile's `node_modules` is laid out by
+ * whichever package manager built it, and a different one refuses the store with
+ * `ERR_PNPM_UNEXPECTED_STORE` — so an update runs through the client's own copy,
+ * never through whatever happens to be on PATH.
+ *
+ * `process.resourcesPath` is where Electron puts the app payload; the layout
+ * under it is `runtime/primary-runtime/dependencies/{pnpm,node}`. The fallbacks
+ * only matter for a plain node process that runs the same bundle in a checkout.
+ */
+export function runtimeBinaries({
+  resourcesPath = process.resourcesPath ?? null,
+  execPath = process.execPath,
+  exists = existsSync,
+  platform = process.platform,
+} = {}) {
+  const nodeRel = join("runtime", "primary-runtime", "dependencies", "node", "bin", platform === "win32" ? "node.exe" : "node");
+  const pnpmRel = join("runtime", "primary-runtime", "dependencies", "pnpm", "bin", "pnpm.cjs");
+  const roots = [
+    ...(resourcesPath ? [resourcesPath] : []),
+    join(dirname(execPath), "resources"),
+    join(dirname(execPath), "..", "resources"),
+    join(dirname(execPath), "..", "..", "resources"),
+  ];
+  const found = { node: null, pnpmCli: null };
+  for (const root of roots) {
+    if (!found.node && exists(join(root, nodeRel))) found.node = join(root, nodeRel);
+    if (!found.pnpmCli && exists(join(root, pnpmRel))) found.pnpmCli = join(root, pnpmRel);
+  }
+  return found;
+}
+
+/**
+ * The command that installs one version of this plugin into a profile.
+ *
+ * `--config.minimum-release-age=0` is not a convenience: pnpm's release-age policy
+ * refuses a version published less than a day ago, which is exactly the version the
+ * user just clicked. Without a client pnpm the fallback is `npm install`, which
+ * keeps the profile consistent with the lockfile it wrote — a mismatch between the
+ * two package managers is what `ERR_PNPM_UNEXPECTED_STORE` reports.
+ */
+export function updateSpec(version, binaries = runtimeBinaries()) {
+  if (binaries?.pnpmCli) {
+    return {
+      manager: "pnpm",
+      spec: {
+        command: binaries.node ?? process.execPath,
+        args: [binaries.pnpmCli, "add", `dsh-inbox-bridge@${version}`, "--config.minimum-release-age=0"],
+      },
+    };
+  }
+  return {
+    manager: "npm",
+    spec: {
+      command: "npm",
+      args: ["install", `dsh-inbox-bridge@${version}`, "--no-audit", "--no-fund"],
+    },
+  };
+}
+
+/**
+ * Which profile this copy of the plugin was installed into.
+ *
+ * The page that offers the button runs inside one profile, and that profile is
+ * the only place the update may touch: `~/.dsh/profiles/<name>` whose
+ * `node_modules/dsh-inbox-bridge` resolves to this package. An installation
+ * through `link:` (a development checkout) is still found by the dependency
+ * entry, because its `node_modules` path is a junction to the same directory.
+ */
+export function profileDirFor({
+  home = join(homedir(), ".dsh"),
+  selfDir = dirname(fileURLToPath(import.meta.url)),
+  readJson = (file) => JSON.parse(readFileSync(file, "utf8")),
+  exists = existsSync,
+  names = null,
+} = {}) {
+  const root = join(home, "profiles");
+  let candidates = Array.isArray(names) ? names : [];
+  if (!Array.isArray(names)) {
+    try {
+      candidates = readdirSync(root).filter((name) => exists(join(root, name, "package.json")));
+    } catch {
+      candidates = [];
+    }
+  }
+  const matches = [];
+  for (const name of candidates) {
+    const dir = join(root, name);
+    let manifest = null;
+    try {
+      manifest = readJson(join(dir, "package.json"));
+    } catch {
+      manifest = null;
+    }
+    if (!manifest?.dependencies?.["dsh-inbox-bridge"]) continue;
+    const installed = join(dir, "node_modules", "dsh-inbox-bridge");
+    matches.push({ dir, installed: exists(installed) ? realpathSync(installed) : null });
+  }
+  const self = (() => {
+    try {
+      return realpathSync(selfDir);
+    } catch {
+      return selfDir;
+    }
+  })();
+  const exact = matches.find((match) => match.installed && match.installed === self);
+  return (exact ?? matches[0])?.dir ?? null;
+}
+
+/**
  * What to say about threads the poll could not mark read, or `null` when every
  * thread was cleared.
  *
@@ -786,7 +897,32 @@ export function apply(ctx, config) {
    */
   const prefsFile = join(stateDir, "prefs.json");
   const uiToken = randomUUID();
-  let prefs = readJsonSync(prefsFile) ?? {};
+  // A preferences file that cannot be read as JSON is a real situation — a manual
+  // edit, a truncated write, a synced folder half updated. Starting empty is right
+  // (the instance still works), but it must not overwrite the file: the takeovers
+  // in it are the user's decision, and the next `persistPrefs` would replace them
+  // with the empty object. Park a copy and say so.
+  const rawPrefs = existsSync(prefsFile) ? readFileSync(prefsFile, "utf8") : null;
+  let prefs = {};
+  let prefsUnreadable = null;
+  if (rawPrefs !== null) {
+    try {
+      prefs = JSON.parse(rawPrefs);
+    } catch (error) {
+      prefsUnreadable = `${prefsFile} is not valid JSON (${error.message})`;
+      const aside = `${prefsFile}.broken-${new Date().toISOString().replace(/[:.]/gu, "-")}`;
+      try {
+        writeFileSync(aside, rawPrefs);
+        prefsUnreadable = `${prefsUnreadable}; a copy is at ${aside}`;
+      } catch {
+        // Nothing more to try: the file is unreadable and so is its directory.
+      }
+    }
+    if (prefs && typeof prefs !== "object" || Array.isArray(prefs)) {
+      prefsUnreadable = `${prefsFile} does not hold a JSON object`;
+      prefs = {};
+    }
+  }
   const persistPrefs = (next) => {
     ensureDir(dirname(prefsFile));
     try {
@@ -831,6 +967,86 @@ export function apply(ctx, config) {
   // background check; a failed/offline check simply leaves it unknown. Never
   // applied automatically — upgrading a running plugin is an agent/user action.
   let updateInfo = null;
+  /**
+   * The last in-place update this instance started: which version, through which
+   * package manager, and how it ended. The page shows it instead of a bare notice,
+   * because "a newer version exists" without the step that installs it is exactly
+   * the kind of notice that gets ignored.
+   *
+   * The update never restarts the host: replacing the files of a running plugin
+   * does not change the code already loaded, and restarting an application from
+   * inside itself is the user's decision, not an install step.
+   */
+  let updateJob = { state: "idle", version: null, at: 0, manager: null, detail: null };
+  const startUpdate = (version) => {
+    if (updateJob.state === "running") return updateJob;
+    if (!/^\d+\.\d+\.\d+$/u.test(String(version ?? ""))) {
+      updateJob = { state: "failed", version: null, at: Date.now(), manager: null, detail: "not a version" };
+      return updateJob;
+    }
+    const dir = profileDirFor();
+    if (!dir) {
+      updateJob = {
+        state: "failed",
+        version,
+        at: Date.now(),
+        manager: null,
+        detail: "no profile lists this plugin",
+      };
+      return updateJob;
+    }
+    const { manager, spec } = updateSpec(version);
+    updateJob = { state: "running", version, at: Date.now(), manager, detail: dir };
+    let buffer = "";
+    const note = (chunk) => {
+      buffer = `${buffer}${chunk}`.slice(-2_000);
+    };
+    let child = null;
+    try {
+      child = spawn(spec.command, spec.args, {
+        cwd: dir,
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+    } catch (error) {
+      updateJob = {
+        state: "failed",
+        version,
+        at: Date.now(),
+        manager,
+        detail: describe(error),
+      };
+      log(`could not start the update to ${version}: ${updateJob.detail}`);
+      return updateJob;
+    }
+    child.stdout?.on("data", (chunk) => note(chunk));
+    child.stderr?.on("data", (chunk) => note(chunk));
+    child.once("error", (error) => {
+      updateJob = { state: "failed", version, at: Date.now(), manager, detail: describe(error) };
+      log(`the update to ${version} could not run: ${updateJob.detail}`);
+    });
+    child.once("exit", (code) => {
+      const last = buffer.trim().split(/\r?\n/u).filter(Boolean).pop() ?? "";
+      updateJob =
+        code === 0
+          ? {
+              state: "done",
+              version,
+              at: Date.now(),
+              manager,
+              detail: `installed ${version}; restart DSH to load it`,
+            }
+          : { state: "failed", version, at: Date.now(), manager, detail: last || `exit ${code}` };
+      log(
+        code === 0
+          ? `installed ${version} with ${manager}; restart DSH to load it`
+          : `the update to ${version} failed (exit ${code}): ${updateJob.detail}`,
+      );
+    });
+    log(`updating to ${version} with ${manager} in ${dir}`);
+    return updateJob;
+  };
   const agents = new Map();
   /** One re-poll timer per session that is currently running a turn. */
   const turnTimers = new Map();
@@ -1037,6 +1253,13 @@ export function apply(ctx, config) {
       overlay: Object.keys(prefs),
       sessionId,
       update: updateInfo,
+        // What the last "update" click did, so the button can say "installed,
+        // restart to load it" instead of going quiet after the install finishes.
+        updateJob,
+        // Present only when the preferences file survived but its contents did
+        // not parse; the page shows it once so the user knows why their rows are
+        // back to the defaults.
+        prefsUnreadable,
       // Where state goes, and — when no root could be written — why. The page
       // shows this only when it is not fine: a plugin that cannot remember a
       // setting has to say so instead of quietly forgetting it.
@@ -1848,6 +2071,26 @@ export function apply(ctx, config) {
                 log("preferences reset to the profile");
                 writeRuntime();
                 return reply(200, { ok: true, status: uiPayload(sessionId) });
+              }
+              if (action === "update") {
+                // Install the version the background check found. The click is the
+                // decision; the install runs in this process and the page follows
+                // it through `status.updateJob`. No restart is attempted: the host
+                // is the only thing that can reload its own plugins.
+                const target = updateInfo?.latest ?? null;
+                if (updateInfo?.behind !== true || !/^\d+\.\d+\.\d+$/u.test(String(target ?? ""))) {
+                  return reply(400, {
+                    ok: false,
+                    error: "no newer version is known",
+                    status: uiPayload(sessionId),
+                  });
+                }
+                const job = startUpdate(target);
+                return reply(job.state === "failed" ? 400 : 200, {
+                  ok: job.state !== "failed",
+                  job,
+                  status: uiPayload(sessionId),
+                });
               }
               if (action === "detect") {
                 // A reading, not a decision: the repositories this machine's open

@@ -109,7 +109,12 @@ window.__ModuleLoader__.load({
         elsewhere: (n) => `另有 ${n} 条在别的仓库等你认领`,
         elsewhereTip: "这些条目在你的仓库之外，没有会话会收到它们；点了认领才会送到本会话",
         unbound: "会话正在绑定，先不列别人的条目",
-        updateAvailable: (latest, current) => `发现新版本 ${latest}（当前 ${current}）`,
+        updateAvailable: (latest, current) => `有新版本 ${latest}（当前 ${current}）`,
+        updateNow: (latest) => `更新到 ${latest}`,
+        updateTip: "在本机安装该版本，安装后需重启 DSH 才会载入新代码",
+        updating: (version) => `正在安装 ${version}…`,
+        updateDone: (version) => `已安装 ${version}，重启 DSH 后生效`,
+        updateFailed: "安装失败，详见插件日志",
         storageFailed: (root) => `状态写不进去：${root}（设置记不住）`,
         markReadBlocked: "读过的通知还留在 GitHub 收件箱里（令牌缺 notifications 权限）",
         setupTitle: "还差几步",
@@ -200,7 +205,12 @@ window.__ModuleLoader__.load({
         elsewhere: (n) => `${n} more in other repositories, waiting for a claim`,
         elsewhereTip: "Outside your repositories, so no session receives them; claiming one sends it here",
         unbound: "binding this session, so no other session's items are listed",
-        updateAvailable: (latest, current) => `new version ${latest} available (you have ${current})`,
+        updateAvailable: (latest, current) => `version ${latest} is available (current ${current})`,
+        updateNow: (latest) => `update to ${latest}`,
+        updateTip: "installs that version here; DSH has to restart to load the new code",
+        updating: (version) => `installing ${version}…`,
+        updateDone: (version) => `${version} installed; restart DSH to load it`,
+        updateFailed: "the install failed; see the plugin log",
         storageFailed: (root) => `cannot write state to ${root} (settings will not stick)`,
         markReadBlocked: "threads it read stay unread in the GitHub inbox (token has no notifications scope)",
         setupTitle: "still missing",
@@ -723,6 +733,32 @@ window.__ModuleLoader__.load({
         whiteSpace: "nowrap",
         cursor: "pointer",
       },
+      // One line for the update: the version on the left, the action on the right.
+      // It sits with the warnings because that is where the eye already is, and it
+      // disappears on its own once the installed version is the running one.
+      updateRow: {
+        display: "flex",
+        alignItems: "baseline",
+        justifyContent: "space-between",
+        gap: "8px",
+        marginTop: "4px",
+        fontSize: "11px",
+        color: "var(--dsw-alias-label-tertiary)",
+      },
+      updateText: { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+      updateBtn: {
+        padding: "0 8px",
+        border: "0.5px solid var(--dsw-alias-border-l2)",
+        borderRadius: "var(--dsw-radius-sm)",
+        background: "transparent",
+        color: "var(--dsw-alias-label-secondary)",
+        font: "inherit",
+        fontSize: "11px",
+        lineHeight: "18px",
+        whiteSpace: "nowrap",
+        cursor: "pointer",
+      },
+      updateSpinner: { fontSize: "11px", color: "var(--dsw-alias-label-tertiary)" },
       errorLine: {
         marginTop: "6px",
         color: "var(--dsw-alias-label-warning, var(--dsw-alias-label-secondary))",
@@ -1285,6 +1321,71 @@ function SetupList({ status, text }) {
   );
 }
 
+/**
+ * The update line: which version is available, and the button that installs it.
+ *
+ * Its own component for the same reason as the checklist — the panel above this
+ * point has no busy state to borrow, and borrowing one from a sibling is how the
+ * panel last crashed. The Host keeps the job's state (`status.updateJob`), so a
+ * reload during an install shows the install rather than an idle button.
+ */
+function UpdateRow({ status, text }) {
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState(null);
+  const job = status.updateJob ?? null;
+  const behind = status.update?.behind === true;
+  const install = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    const result = await change(status, "update", "1");
+    setBusy(false);
+    if (!result.ok) {
+      setError(/^unknown setting/iu.test(String(result.error ?? "")) ? text.setupFixStale : result.error ?? "failed");
+    }
+  };
+  if (job?.state === "running") {
+    return h(
+      "div",
+      { style: styles.updateRow, title: job.detail ?? "" },
+      h("span", { style: styles.updateText }, text.updating(job.version)),
+      h("span", { style: styles.updateSpinner, "aria-hidden": "true" }, "…"),
+    );
+  }
+  if (job?.state === "done") {
+    return h(
+      "div",
+      { style: styles.updateRow, title: job.detail ?? "" },
+      h("span", { style: styles.updateText }, text.updateDone(job.version)),
+    );
+  }
+  const failed = error ?? (job?.state === "failed" ? job.detail ?? text.updateFailed : null);
+  if (failed) {
+    return h(
+      "div",
+      { style: { ...styles.updateRow, color: "var(--dsw-alias-label-warning, inherit)" }, title: failed },
+      h("span", { style: styles.updateText }, text.updateFailed),
+    );
+  }
+  if (!behind) return null;
+  return h(
+    "div",
+    { style: styles.updateRow, title: text.updateTip },
+    h("span", { style: styles.updateText }, text.updateAvailable(status.update.latest, status.update.current)),
+    h(
+      "button",
+      {
+        type: "button",
+        disabled: busy,
+        onClick: () => void install(),
+        style: styles.updateBtn,
+        title: text.updateNow(status.update.latest),
+      },
+      text.updateNow(status.update.latest),
+    ),
+  );
+}
+
 function InboxBar(props) {
       const sessionId = props?.sessionId ?? null;
       const { status, missing, reload } = useStatus(sessionId);
@@ -1598,16 +1699,9 @@ function InboxBar(props) {
                   text.markReadBlocked,
                 )
               : null,
-            status.update?.behind
-              ? h(
-                  "div",
-                  {
-                    style: { ...styles.more, color: "var(--dsw-alias-label-warning, inherit)", cursor: "default" },
-                    title: text.updateTip,
-                  },
-                  text.updateAvailable(status.update.latest, status.update.current),
-                )
-              : null,
+            // An available update is an action, not a notice: the row installs it
+            // and reports how that went. It owns its busy state, so it can live here.
+            h(UpdateRow, { status, text }),
             h(
               "div",
               { style: styles.meta },

@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, isAbsolute } from "node:path";
 
-import { DEFAULT_ACK_HINT, admissionVerdict, audienceFor, buildMessage, buildUiPayload, checkLatestVersion, commandFailure, compareVersions, createScopeFixer, deliver, detectRepo, ensureDir, eventTier, filterUndelivered, formatEvents, formatOfflineNotice, hostRuntime, itemIdentity, keyOf, markReadVerdict, mergeConfig, overlayPreferences, roleAllowed, pollLabel, preferenceNext, repoFromInput, repoOf, repoOfKey, runCommand, sessionLabel, sessionTag, setupChecklist, probeSetup, subscriptionAfterClose, detectCandidates, startScopeFix, updateNotice, wakePlan, writeFailure } from "./index.js";
+import { DEFAULT_ACK_HINT, admissionVerdict, audienceFor, buildMessage, buildUiPayload, checkLatestVersion, commandFailure, compareVersions, createScopeFixer, deliver, detectRepo, ensureDir, eventTier, filterUndelivered, formatEvents, formatOfflineNotice, hostRuntime, itemIdentity, keyOf, markReadVerdict, mergeConfig, overlayPreferences, roleAllowed, pollLabel, preferenceNext, repoFromInput, repoOf, repoOfKey, runCommand, sessionLabel, sessionTag, setupChecklist, probeSetup, profileDirFor, runtimeBinaries, updateSpec, subscriptionAfterClose, detectCandidates, startScopeFix, updateNotice, wakePlan, writeFailure } from "./index.js";
 
 const idle = { status: "idle" };
 const running = { status: "running" };
@@ -2064,4 +2064,67 @@ test("detection reports the repository an open folder points at, and what alread
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("the update runs through the client's own pnpm, and falls back to npm when it has none", () => {
+  const root = "C:/app/resources";
+  const present = new Set([
+    "C:/app/resources/runtime/primary-runtime/dependencies/pnpm/bin/pnpm.cjs",
+    "C:/app/resources/runtime/primary-runtime/dependencies/node/bin/node.exe",
+  ]);
+  const slashed = (value) => String(value).replaceAll("\\", "/");
+  const bins = runtimeBinaries({
+    resourcesPath: root,
+    execPath: "C:/app/DeepSeek Harness.exe",
+    exists: (file) => present.has(file.replace(/\\/gu, "/")),
+    platform: "win32",
+  });
+  assert.equal(slashed(bins.pnpmCli), "C:/app/resources/runtime/primary-runtime/dependencies/pnpm/bin/pnpm.cjs");
+  assert.equal(slashed(bins.node), "C:/app/resources/runtime/primary-runtime/dependencies/node/bin/node.exe");
+
+  const spec = updateSpec("9.9.9", bins);
+  assert.equal(spec.manager, "pnpm");
+  // The node that ships with the client, never the Electron binary: the Electron
+  // binary needs ELECTRON_RUN_AS_NODE to behave like node, and the bundled one
+  // is already the runtime that built the store.
+  assert.equal(spec.spec.command, bins.node);
+  assert.deepEqual(spec.spec.args.slice(-1), ["--config.minimum-release-age=0"]);
+  assert.ok(spec.spec.args.includes("dsh-inbox-bridge@9.9.9"));
+
+  // Without a client pnpm the profile is still updatable; the command must be one
+  // that exists on PATH rather than a path that does not.
+  const bare = runtimeBinaries({ resourcesPath: null, execPath: "C:/node/node.exe", exists: () => false });
+  assert.deepEqual(bare, { node: null, pnpmCli: null });
+  const fallback = updateSpec("9.9.9", bare);
+  assert.equal(fallback.manager, "npm");
+  assert.deepEqual(fallback.spec.args.slice(0, 2), ["install", "dsh-inbox-bridge@9.9.9"]);
+});
+
+test("the profile that loads this checkout is the one an update may touch", () => {
+  const slashed = (value) => String(value).replaceAll("\\", "/");
+  const files = {
+    "C:/home/.dsh/profiles/desktop/package.json": JSON.stringify({
+      dependencies: { "dsh-inbox-bridge": "link:../../../Desktop/dsh-inbox-bridge" },
+    }),
+    "C:/home/.dsh/profiles/other/package.json": JSON.stringify({ dependencies: { "dsh-context": "1.0.0" } }),
+    "C:/home/.dsh/profiles/broken/package.json": "{ not json",
+  };
+  const readJson = (file) => {
+    const raw = files[slashed(file)];
+    if (raw === undefined) return null;
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  };
+  const dirs = profileDirFor({
+    home: "C:/home/.dsh",
+    readJson,
+    exists: (file) => Object.hasOwn(files, slashed(file)) || slashed(file) === "C:/home/.dsh/profiles",
+    names: ["desktop", "other", "broken"],
+  });
+  // Two profiles do not list the plugin; the broken one must not stop the scan.
+  assert.equal(slashed(dirs), "C:/home/.dsh/profiles/desktop");
+  assert.equal(profileDirFor({ home: "C:/nowhere", readJson: () => null, exists: () => false }), null);
 });

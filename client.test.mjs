@@ -251,6 +251,42 @@ test("a device code fetched by the Host is still on screen when the panel reopen
   assert.equal(button.props.disabled, true, "a pending flow must not start another one");
 });
 
+test("an available update is a button, and its three states each say something", () => {
+  const shown = (status) => {
+    const { registered, walk, strings, nodes } = harness(status);
+    for (const entry of registered) walk(entry.factory({ sessionId: "s1", compact: false }));
+    return { nodes, strings };
+  };
+  // Available: one button whose label names the version, drawn in either locale.
+  const idle = shown();
+  const update = idle.nodes.find(
+    (node) =>
+      node.type === "button" &&
+      ["更新到 9.9.9", "update to 9.9.9"].some((label) => String(node.props?.children?.[0] ?? "") === label),
+  );
+  assert.ok(update, `the update button was not rendered: ${idle.strings.join(" | ")}`);
+  assert.equal(update.props.disabled, false);
+
+  // Running: no second click, and the version is on screen.
+  const running = shown({ updateJob: { state: "running", version: "9.9.9", manager: "pnpm", detail: "…" } });
+  assert.equal(
+    running.nodes.some((node) => node.type === "button" && String(node.props?.children?.[0] ?? "").startsWith("更新到")),
+    false,
+    "an install in flight must not offer itself again",
+  );
+  assert.ok(
+    running.strings.some((line) => line.includes("9.9.9") && /安装|installing/u.test(line)),
+    `the running state said nothing: ${running.strings.join(" | ")}`,
+  );
+
+  // Done: it says the restart is what is left, not that nothing happened.
+  const done = shown({ updateJob: { state: "done", version: "9.9.9", manager: "pnpm", detail: "installed" } });
+  assert.ok(
+    done.strings.some((line) => /重启|restart/iu.test(line)),
+    `the done state did not mention the restart: ${done.strings.join(" | ")}`,
+  );
+});
+
 test("the takeover row offers detection, and every label it draws is a real string", () => {
   const { registered, walk, strings, nodes } = harness();
   for (const entry of registered) walk(entry.factory({ sessionId: "s1", compact: false }));

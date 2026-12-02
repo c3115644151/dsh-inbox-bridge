@@ -148,6 +148,25 @@ node scripts/inbox-bridge.mjs explain <key>     # 某件事走到哪一步了，
 | `INBOX_GH` | 指定 `gh` 可执行文件的路径 |
 | `INBOX_IDENTITY_KIND` / `INBOX_IDENTITY_LOGIN` / `INBOX_IDENTITY_TOKEN` | 插件启动抓取器时注入的身份 |
 
+## 页面上的「更新」按钮
+
+面板出现「有新版本 x.y.z（当前 a.b.c）」时，右侧按钮**直接安装**该版本，不再只是一句提示。执行内容可以在日志里核对（`plugin.log`）：
+
+```
+updating to 3.5.1 with pnpm in C:\Users\<你>\.dsh\profiles\desktop
+installed 3.5.1 with pnpm; restart DSH to load it
+```
+
+它做的事：
+
+1. 选目录：扫描 `~/.dsh/profiles/*/package.json`，取 `dependencies` 里列了 `dsh-inbox-bridge` 的那一个；如果 `node_modules/dsh-inbox-bridge` 的实体路径正是当前运行的这份代码，优先它。目录用的是状态根之外的事实——profile 是安装位置，不是可配置项。
+2. 选包管理器：用**客户端自带的** pnpm（`<安装目录>\resources\runtime\primary-runtime\dependencies\pnpm`）与它自带 node，命令是
+   `pnpm add dsh-inbox-bridge@<版本> --config.minimum-release-age=0`
+   ——带 `--config.minimum-release-age=0` 是因为刚刚发布的版本会被供应链策略拦下（见下节）。客户端里找不到 pnpm 时退回 `npm install dsh-inbox-bridge@<版本>`，两种都留给 profile 自己的锁文件记录。
+3. **不重启**：安装只替换文件，进程里已经载入的代码不会变。按钮完成后的文案是「已安装 x.y.z，重启 DSH 后生效」——重启由用户做，插件不代替宿主重启自己。
+
+失败时按钮变红，鼠标悬停显示最后一行输出，完整输出在 `plugin.log`。已知会失败的情形：登录用户对自己 profile 没有写权限；目标版本在 registry 上还不存在（刚发布的几分钟）；pnpm 与 profile 的 store 版本不匹配（见下节）。
+
 ## 装不上或更新不了时
 
 插件管理用的是本机的 pnpm。如果 pnpm 配了「包必须先存在一段时间」的供应链策略（`minimum-release-age`），刚发布的版本会被它拦下，而 pnpm 10.16 之后的某些版本在没人接住这个违规时直接报错退出：
