@@ -250,3 +250,20 @@ test("a device code fetched by the Host is still on screen when the panel reopen
   assert.ok(button, "the scope fix button was not rendered");
   assert.equal(button.props.disabled, true, "a pending flow must not start another one");
 });
+
+test("the takeover row offers detection, and every label it draws is a real string", () => {
+  const { registered, walk, strings, nodes } = harness();
+  for (const entry of registered) walk(entry.factory({ sessionId: "s1", compact: false }));
+  const detect = nodes.find(
+    (node) => node.type === "button" && String(node.props?.children?.[0] ?? "").includes("检测本地仓库"),
+  );
+  assert.ok(detect, `the detect button was not rendered: ${strings.join(" | ")}`);
+  assert.equal(detect.props.disabled, false, "detection must be available before anything is taken over");
+  // A missing text key renders the literal "undefined" into the panel; this is the
+  // cheapest way to catch a typo in the new labels.
+  assert.equal(
+    strings.some((line) => line === "undefined"),
+    false,
+    `a label lost its text: ${strings.join(" | ")}`,
+  );
+});

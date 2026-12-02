@@ -33,8 +33,10 @@ $DSH_HOME/inbox-bridge/prefs.json（旧版本在 <cwd>/.work/inbox-bridge/prefs.
 覆盖层只存你动过的键。看着 `overlay` 就知道现在哪些设置来自页面：
 
 ```json
-{ "delivery": "wakeup", "wakeOn": ["reviewer"], "sessionRepos": { "<sessionId>": ["owner/one"] }, "claims": { "owner/name#issue:527": "<sessionId>" } }
+{ "delivery": "wakeup", "wakeOn": ["reviewer"], "sessionRepos": { "<sessionId>": ["owner/one"] }, "workspaceRepos": { "C:\\work\\one": ["owner/one"] }, "claims": { "owner/name#issue:527": "<sessionId>" } }
 ```
+
+`workspaceRepos` 记录用户手动接管过的仓库，键是会话的工作目录。它与会话名下的清单并存：同一目录里新开的会话在注册时继承这份记录，会话关闭只释放自己的那一份。删除 `workspaceRepos` 条目等价于在该目录里释放该仓库。
 
 ### 会话自己认领：`inbox_claim`
 

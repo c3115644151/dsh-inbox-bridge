@@ -167,6 +167,13 @@ window.__ModuleLoader__.load({
           add: "添加",
           addTip: "接管输入框里的仓库。",
           addHere: "接管当前仓库",
+          detect: "检测本地仓库",
+          detecting: "检测中…",
+          detectTip: "读取本机已打开的工作区指向哪个仓库；只列出结果，不改动接管。",
+          detected: "本机检测到",
+          detectedNone: "没有检测到新的仓库。",
+          detectedOwned: "已接管",
+          take: "接管",
           remove: "释放",
           reset: "恢复配置",
         },
@@ -251,6 +258,13 @@ window.__ModuleLoader__.load({
           add: "add",
           addTip: "Take over the repository in the field.",
           addHere: "own this repo",
+          detect: "detect",
+          detecting: "detecting…",
+          detectTip: "Read which repository each open workspace points at; lists them and changes nothing.",
+          detected: "found on this machine",
+          detectedNone: "No new repository found.",
+          detectedOwned: "owned",
+          take: "own",
           remove: "release",
           reset: "reset",
         },
@@ -627,6 +641,27 @@ window.__ModuleLoader__.load({
         gap: "4px",
         minWidth: 0,
       },
+      // The detection result: a short, quiet list under the takeover row. It is
+      // evidence of what the machine offers, so it reads like the checklist —
+      // 11px, secondary colour, no emphasis of its own.
+      detected: {
+        display: "grid",
+        gap: "3px",
+        margin: "2px 0 6px",
+        padding: "7px 9px",
+        borderRadius: "6px",
+        background: "var(--dsw-alias-fill-l1, rgba(127,127,127,0.08))",
+      },
+      detectedHead: { fontSize: "11px", fontWeight: "600", color: "var(--dsw-alias-label-secondary)" },
+      detectedRow: {
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: "8px",
+        fontSize: "11px",
+        color: "var(--dsw-alias-label-primary)",
+        minWidth: 0,
+      },
       repoChip: {
         display: "inline-flex",
         alignItems: "center",
@@ -873,6 +908,10 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState(false);
       const [error, setError] = React.useState(null);
       const [draft, setDraft] = React.useState("");
+      // Repositories this machine's open folders already point at. `null` means
+      // "not asked yet", which is different from an empty answer.
+      const [candidates, setCandidates] = React.useState(null);
+      const [detecting, setDetecting] = React.useState(false);
       // Wakeup patience lives behind a disclosure: the two rows only matter in
       // wakeup mode, and keeping them always open doubles the panel height for a
       // setting most people never touch.
@@ -936,6 +975,17 @@ window.__ModuleLoader__.load({
         if (!value) return;
         setDraft("");
         void send("own", value);
+      };
+      const detectRepos = async () => {
+        if (detecting) return;
+        setDetecting(true);
+        const result = await change(status, "detect", "1");
+        setDetecting(false);
+        if (!result.ok) {
+          setError(result.error ?? "failed");
+          return;
+        }
+        setCandidates(Array.isArray(result.candidates) ? result.candidates : []);
       };
       return h(
         "div",
@@ -1087,7 +1137,50 @@ window.__ModuleLoader__.load({
             },
             pick.add,
           ),
+          h(
+            "button",
+            {
+              type: "button",
+              disabled: busy || detecting,
+              onClick: () => void detectRepos(),
+              style: styles.addBtn,
+              title: pick.detectTip,
+            },
+            detecting ? pick.detecting : pick.detect,
+          ),
         ),
+        // What the machine already offers: the repositories the open folders point
+        // at, each one a single click away from being taken over. Nothing here is
+        // a decision the plugin made — a folder pointing at a repository is a fact.
+        candidates === null
+          ? null
+          : h(
+              "div",
+              { style: styles.detected },
+              h("div", { style: styles.detectedHead }, pick.detected),
+              candidates.length === 0
+                ? h("div", { style: styles.controlLabel }, pick.detectedNone)
+                : candidates.map((item) =>
+                    h(
+                      "div",
+                      { key: item.repo, style: styles.detectedRow, title: item.cwd ?? "" },
+                      h("span", { style: styles.repoName }, item.repo),
+                      item.owned
+                        ? h("span", { style: styles.controlLabel }, pick.detectedOwned)
+                        : h(
+                            "button",
+                            {
+                              type: "button",
+                              disabled: busy,
+                              onClick: () => void send("own", item.repo),
+                              style: styles.addBtn,
+                              title: `${pick.take}：${item.repo}`,
+                            },
+                            pick.take,
+                          ),
+                    ),
+                  ),
+            ),
         error ? h("div", { style: styles.errorLine }, error) : null,
       );
     }

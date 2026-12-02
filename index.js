@@ -184,12 +184,28 @@ export function preferenceNext(current = {}, action = "", value = "", options = 
     if (!sessionId) return null;
     // A subscription belongs to the session that made it; the instance polls the
     // union of them (see `polledRepos`), so there is no separate list to keep.
+    //
+    // A takeover made on purpose (`own` from the panel) is also recorded against
+    // the session's workspace, because that is the unit the user thinks in: the
+    // folder they work in. The session id is not: closing the session, restarting
+    // the host or opening a second conversation in the same folder all produce a
+    // different id, and a record that only names the id is lost with it. The
+    // automatic claim of the first session stays session-scoped — it is a
+    // convenience, not a decision, and must not spread to later sessions.
+    const workspace = typeof options.workspace === "string" ? options.workspace : null;
     const current_list = next.sessionRepos?.[sessionId] ?? [];
     const list =
       owning
         ? [...new Set([...current_list, repo])]
         : current_list.filter((entry) => entry !== repo);
     next.sessionRepos = { ...(next.sessionRepos ?? {}), [sessionId]: list };
+    if (workspace) {
+      const workspaceList = next.workspaceRepos?.[workspace] ?? [];
+      const kept = owning
+        ? [...new Set([...workspaceList, repo])]
+        : workspaceList.filter((entry) => entry.toLowerCase() !== repo.toLowerCase());
+      next.workspaceRepos = { ...(next.workspaceRepos ?? {}), [workspace]: kept };
+    }
     return next;
   }
   if (action === "claim" || action === "unclaim") {
@@ -578,6 +594,56 @@ export function probeSetup({ cwd = process.cwd(), env = process.env, run = null 
     facts.scopes = null;
   }
   return facts;
+}
+
+/**
+ * What the preferences become when a session closes, or `null` when nothing
+ * changes.
+ *
+ * Closing a conversation must stop the instance polling a repository nobody owns
+ * any more — but only for a subscription that belonged to that session alone. A
+ * takeover the user made on purpose is also recorded against the workspace, so
+ * that record keeps it: the host disposes every agent context when it shuts down,
+ * and dropping the list there would empty the panel on each restart with no way
+ * to recover the original.
+ */
+export function subscriptionAfterClose(prefs = {}, sessionId = null, workspace = null) {
+  if (!sessionId || !prefs.sessionRepos?.[sessionId]) return null;
+  const owned = new Set(
+    (workspace && Array.isArray(prefs.workspaceRepos?.[workspace])
+      ? prefs.workspaceRepos[workspace]
+      : []
+    ).map((entry) => String(entry).toLowerCase()),
+  );
+  const kept = (prefs.sessionRepos[sessionId] ?? []).filter((entry) =>
+    owned.has(String(entry).toLowerCase()),
+  );
+  const sessionRepos = { ...prefs.sessionRepos };
+  if (kept.length > 0) sessionRepos[sessionId] = kept;
+  else delete sessionRepos[sessionId];
+  return { ...prefs, sessionRepos };
+}
+
+/**
+ * `owner/name` candidates that this machine's live sessions point at, newest
+ * workspace first, with whether anything already takes them over.
+ *
+ * Detection is a reading of what is already true — the folders DSH has open — not
+ * a guess about what the user wants. The panel offers the list; taking one is the
+ * same `own` action as typing it by hand.
+ */
+export function detectCandidates(agents = [], options = {}, cache = new Map(), now = Date.now()) {
+  const seen = new Map();
+  const owned = new Set((options?.owned ?? []).map((entry) => String(entry).toLowerCase()));
+  for (const agent of agents) {
+    const cwd = agent?.session?.header?.cwd ?? options?.cwd ?? null;
+    const repo = repoOf(agent, options, cache, now);
+    if (!repo || !cwd) continue;
+    const key = repo.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.set(key, { repo, cwd, owned: owned.has(key) });
+  }
+  return [...seen.values()];
 }
 
 /**
@@ -1364,6 +1430,34 @@ export function apply(ctx, config) {
     writeRuntime();
   };
 
+  /** The folder a session works in, or `null` when the host has not said yet. */
+  const workspaceOf = (agent) => {
+    const cwd = agent?.session?.header?.cwd;
+    return typeof cwd === "string" && cwd.length > 0 ? cwd : null;
+  };
+
+  /**
+   * Give a session the takeovers recorded for its workspace.
+   *
+   * A session that opens in a folder the user already manages joins that list;
+   * one that opens anywhere else starts empty, which is what keeps every new
+   * conversation from subscribing to whatever its folder happens to point at.
+   */
+  const inheritWorkspace = (agent) => {
+    const id = keyOf(agent);
+    const cwd = workspaceOf(agent);
+    if (!id || !cwd || prefs.sessionRepos?.[id]) return;
+    const list = prefs.workspaceRepos?.[cwd];
+    if (!Array.isArray(list) || list.length === 0) return;
+    try {
+      applyPrefs({ ...prefs, sessionRepos: { ...(prefs.sessionRepos ?? {}), [id]: [...list] } });
+    } catch (error) {
+      log(`could not restore the takeovers of ${cwd}: ${describe(error)}`);
+      return;
+    }
+    log(`restored ${list.join(", ")} for ${sessionLabel(agent)}·${sessionTag(agent)} (${cwd})`);
+  };
+
   const register = (agent) => {
     const key = keyOf(agent);
     if (!key || agents.has(key)) return;
@@ -1374,19 +1468,23 @@ export function apply(ctx, config) {
       agents.delete(key);
       lastActive.delete(agent);
       wakeStreak.delete(agent);
-      // A subscription belongs to the session that made it. Closing the session
-      // takes it away again, so a repository whose last subscriber left stops
-      // being polled instead of being kept alive by a row nobody owns.
-      if (prefs.sessionRepos?.[key]) {
-        const sessionRepos = { ...(prefs.sessionRepos ?? {}) };
-        delete sessionRepos[key];
+      // Closing a conversation releases the subscription it held, so a repository
+      // nobody owns stops being polled — but only when that session was the whole
+      // record. A takeover the user made on purpose is also written against the
+      // workspace, and that record stays: otherwise every host shutdown (which
+      // disposes every agent context too) would wipe the list, and the user would
+      // find an empty panel after each restart with no way to get the original
+      // back. See `subscriptionAfterClose`.
+      const next = subscriptionAfterClose(prefs, key, workspaceOf(agent));
+      if (next) {
         try {
-          applyPrefs({ ...prefs, sessionRepos });
+          applyPrefs(next);
         } catch {
           // Teardown must not fail because an overlay cannot be re-merged.
         }
       }
     });
+    inheritWorkspace(agent);
     claimSubscription(agent);
   };
 
@@ -1743,10 +1841,20 @@ export function apply(ctx, config) {
                 writeRuntime();
                 return reply(200, { ok: true, status: uiPayload(sessionId) });
               }
+              if (action === "detect") {
+                // A reading, not a decision: the repositories this machine's open
+                // folders already point at. Asking takes nothing over.
+                const candidates = detectCandidates([...agents.values()], {
+                  ...options,
+                  owned: polledRepos(),
+                });
+                return reply(200, { ok: true, candidates, status: uiPayload(sessionId) });
+              }
               const next = preferenceNext(prefs, action, value, {
                 ...options,
                 sessionId,
                 sessionRepo,
+                workspace: sessionId ? workspaceOf(agents.get(sessionId)) : null,
               });
               if (next === null) {
                 return reply(400, { ok: false, error: `unknown setting: ${action || "-"}` });

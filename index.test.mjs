@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, isAbsolute } from "node:path";
 
-import { DEFAULT_ACK_HINT, admissionVerdict, audienceFor, buildMessage, buildUiPayload, checkLatestVersion, commandFailure, compareVersions, createScopeFixer, deliver, detectRepo, ensureDir, eventTier, filterUndelivered, formatEvents, formatOfflineNotice, hostRuntime, itemIdentity, keyOf, markReadVerdict, mergeConfig, overlayPreferences, roleAllowed, pollLabel, preferenceNext, repoFromInput, repoOf, repoOfKey, runCommand, sessionLabel, sessionTag, setupChecklist, probeSetup, startScopeFix, updateNotice, wakePlan, writeFailure } from "./index.js";
+import { DEFAULT_ACK_HINT, admissionVerdict, audienceFor, buildMessage, buildUiPayload, checkLatestVersion, commandFailure, compareVersions, createScopeFixer, deliver, detectRepo, ensureDir, eventTier, filterUndelivered, formatEvents, formatOfflineNotice, hostRuntime, itemIdentity, keyOf, markReadVerdict, mergeConfig, overlayPreferences, roleAllowed, pollLabel, preferenceNext, repoFromInput, repoOf, repoOfKey, runCommand, sessionLabel, sessionTag, setupChecklist, probeSetup, subscriptionAfterClose, detectCandidates, startScopeFix, updateNotice, wakePlan, writeFailure } from "./index.js";
 
 const idle = { status: "idle" };
 const running = { status: "running" };
@@ -2000,4 +2000,68 @@ test("a session in the middle of a long turn is injected into, never queued as a
   );
   assert.equal(woken.agent, resting);
   assert.equal(woken.why, "ok");
+});
+
+test("a takeover made from the panel outlives the session that made it", () => {
+  const workspace = "C:\\work\\repo";
+  const taken = preferenceNext({}, "own", "https://github.com/owner/repo", {
+    sessionId: "s1",
+    workspace,
+  });
+  assert.deepEqual(taken.sessionRepos.s1, ["owner/repo"]);
+  // The record that matters is the folder, not the session id: closing the
+  // conversation, restarting the host, or opening a second conversation in the
+  // same folder all produce another id.
+  assert.deepEqual(taken.workspaceRepos[workspace], ["owner/repo"]);
+
+  const closed = subscriptionAfterClose(taken, "s1", workspace);
+  assert.deepEqual(closed.sessionRepos.s1, ["owner/repo"]);
+
+  const released = preferenceNext(taken, "release", "owner/repo", { sessionId: "s1", workspace });
+  assert.deepEqual(released.sessionRepos.s1, []);
+  assert.deepEqual(released.workspaceRepos[workspace], []);
+});
+
+test("a subscription the plugin claimed for one session is released with that session", () => {
+  const claimed = { sessionRepos: { s1: ["owner/auto"] } };
+  const closed = subscriptionAfterClose(claimed, "s1", "C:\\work\\repo");
+  assert.equal(closed.sessionRepos.s1, undefined);
+  // Nothing to change when the session held nothing.
+  assert.equal(subscriptionAfterClose({}, "s1", null), null);
+});
+
+test("a folder the user manages hands its takeovers to the next session opened there", () => {
+  const workspace = "C:\\work\\repo";
+  const taken = preferenceNext({}, "own", "owner/repo", { sessionId: "s1", workspace });
+  // A later session in the same folder starts from the workspace record, not from
+  // whatever its own id had; a different folder starts empty.
+  const later = taken.workspaceRepos[workspace];
+  assert.deepEqual(later, ["owner/repo"]);
+  assert.equal(taken.workspaceRepos["D:\\elsewhere"], undefined);
+});
+
+test("detection reports the repository an open folder points at, and what already owns it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "inbox-detect-"));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    execFileSync("git", ["remote", "add", "origin", "https://github.com/owner/detected.git"], { cwd: dir });
+    const agent = { session: { id: "session-x", header: { cwd: dir } } };
+    const options = { cwd: dir, owned: [] };
+    const found = detectCandidates([agent], options, new Map());
+    assert.equal(found.length, 1);
+    assert.equal(found[0].repo, "owner/detected");
+    assert.equal(found[0].cwd, dir);
+    assert.equal(found[0].owned, false);
+    const owning = detectCandidates([agent], { ...options, owned: ["owner/detected"] }, new Map());
+    assert.equal(owning[0].owned, true);
+    // A folder that points nowhere contributes nothing rather than a guess.
+    const plain = mkdtempSync(join(tmpdir(), "inbox-plain-"));
+    try {
+      assert.deepEqual(detectCandidates([{ session: { id: "s2", header: { cwd: plain } } }], {}, new Map()), []);
+    } finally {
+      rmSync(plain, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
