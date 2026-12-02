@@ -1,4 +1,4 @@
-## 未发布（等确认后定版本号）
+## 3.5.1
 
 - **修复 3.5.0 引入的一条 CI 红灯：新增断言只认中文文案。** 症状：3.5.0 的 `test (ubuntu-latest)` 与 `test (windows-latest)` 在 `the takeover row offers detection, and every label it draws is a real string` 上失败，报 `the detect button was not rendered`；本地（zh）通过，CI（en-US）失败。根因：断言写死了「检测本地仓库」，而按钮文案随宿主语言切换。改动：断言同时接受 `检测本地仓库` 与 `detect`，与 PR #13 恢复 pending 标签时的跨 locale 写法一致。证据：本地 `node --test client.test.mjs` 3 条通过；反向验证——把两种语言的 `detect` 文案都改成占位串，该断言立刻失败（`the detect button was not rendered`），还原后通过。
 
