@@ -1134,7 +1134,7 @@ export function apply(ctx, config) {
   // for a poller the two are the same thing: neither comes back in the feed.
   let startedAt = 0;
 
-  const poll = async () => {
+  const poll = async (trigger = {}) => {
     debug(`poll: enter (polling=${polling}, agents=${agents.size}, since=${Date.now() - startedAt}ms)`);
     if (!routeReady) registerStatusRoute();
     if (polling || agents.size === 0) return;
@@ -1169,6 +1169,12 @@ export function apply(ctx, config) {
       ...options,
       repos,
       repo: repos.length === 1 ? repos[0] : options.repo,
+      // A turn that just ended may have been given facts it never acted on: the
+      // notice landed while the model was answering something else. The poll that
+      // follows the idle transition asks the queue to treat those first deliveries
+      // as due again, once, so the wakeup gate below can open a turn for them
+      // instead of waiting six hours.
+      ...(trigger.afterIdle ? { reRaise: true } : {}),
       // While the token cannot mark threads read there is nothing to try: N
       // PATCHes per poll would each answer the same 404. Back off, and look
       // again on a slower clock — a token can gain the scope mid-run.
@@ -1544,7 +1550,9 @@ export function apply(ctx, config) {
       void poll();
     } else if (status === "idle") {
       stopTurn(keyOf(agent));
-      void poll();
+      // The turn is over, which is the first moment a wakeup may open a new one.
+      // Ask the queue for the facts this session was given but never acknowledged.
+      void poll({ afterIdle: true });
     }
   });
 
@@ -2341,7 +2349,15 @@ async function pollEvents(options) {
   // timeout message is the one that reaches the log. The outer kill is a
   // backstop for a process that ignores its budget entirely.
   const budget = Math.max(5_000, (options.timeoutMs ?? 120_000) - 5_000);
-  const stdout = await runCommand(options.poll, { ...options, pollBudgetMs: budget });
+  // `reRaise` is set for the single poll that follows a session going idle: a fact
+  // handed into a turn that has since ended has not reached anybody acting on it,
+  // and waiting six hours to say so again is what made a maintainer's pull request
+  // invisible for a day.
+  const stdout = await runCommand(
+    options.poll,
+    { ...options, pollBudgetMs: budget },
+    options.reRaise ? { INBOX_RE_RAISE: "1" } : {},
+  );
   const payload = JSON.parse(stdout);
   const events = Array.isArray(payload?.events) ? payload.events : [];
   return {

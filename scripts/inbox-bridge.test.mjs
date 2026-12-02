@@ -639,3 +639,29 @@ test("a poll that runs out of its budget names the budget, not the spawn layer",
     /the poll did not finish inside 1s/u,
   );
 });
+
+test("the first delivery is due again when a turn ends without an ack", () => {
+  const event = { key: "owner/name#pr:13:incoming:awaiting-decision", kind: "pr", title: "PR 13" };
+  const now = Date.parse("2026-12-02T14:00:00Z");
+  const state = {
+    events: {
+      [event.key]: { status: "delivered", at: "2026-12-02T13:46:45.778Z", attempts: 1 },
+    },
+  };
+  // Five minutes after delivery the ordinary window has not elapsed: nothing to do.
+  assert.deepEqual(classify([event], state, { now }).pending, []);
+  assert.equal(classify([event], state, { now }).delivered.length, 1);
+  // A turn ended in between; the host asks for one re-raise and the fact is due.
+  const reRaised = classify([event], state, { now, reRaise: true });
+  assert.deepEqual(reRaised.pending.map((entry) => entry.key), [event.key]);
+  // The queue still caps the total at two deliveries: after the second attempt the
+  // ask is settled, re-raise or not. It settles to `done` when the ordinary window
+  // elapses, not before — a second delivery is not the same as a second re-raise.
+  const twice = { events: { [event.key]: { ...state.events[event.key], attempts: 2 } } };
+  assert.deepEqual(classify([event], twice, { now, reRaise: true }).pending, []);
+  const later = now + 7 * 60 * 60 * 1000;
+  assert.equal(classify([event], twice, { now: later, reRaise: true }).done.length, 1);
+  // A pending fact is unaffected either way.
+  const pending = { events: { [event.key]: { status: "pending", attempts: 0 } } };
+  assert.deepEqual(classify([event], pending, { now, reRaise: true }).pending.map((e) => e.key), [event.key]);
+});

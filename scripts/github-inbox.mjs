@@ -295,7 +295,29 @@ export function failingCheckNames(pr) {
     .map((check) => check?.name ?? check?.context ?? check?.workflowName ?? "check");
 }
 
-export function extractRunEvents(runs = [], state = {}) {
+/**
+ * Whether a failed run actually contains a failed job.
+ *
+ * GitHub marks a whole run `failure` when one of its jobs is cancelled — a matrix
+ * entry that was cancelled after another job failed, or a nightly job that was
+ * skipped by `if:` and then cancelled. Reporting that as "CI failed" is a false
+ * alarm: every job either succeeded or never ran. The verdict is computed from the
+ * job list, and `unknown` (no jobs to look at) keeps the previous behaviour —
+ * silence about a real failure costs more than one wrong daytime reminder.
+ */
+export function runVerdict(jobs = null) {
+  const list = Array.isArray(jobs) ? jobs.filter(Boolean) : [];
+  if (list.length === 0) return "unknown";
+  const failing = list.filter((job) =>
+    FAILED_CONCLUSIONS.has(String(job?.conclusion ?? "").toLowerCase()),
+  );
+  return failing.length > 0 ? "failed" : "no-failed-job";
+}
+
+export function extractRunEvents(runs = [], state = {}, options = {}) {
+  // Reads the jobs of a run whose conclusion says failure, so the notice can say
+  // whether a job actually failed. Injectable: tests stay offline.
+  const jobsOf = typeof options.jobsOf === "function" ? options.jobsOf : null;
   const list = Array.isArray(runs) ? runs.filter(Boolean) : [];
   const previous = normalizeState(state);
   // A first poll has nothing to compare against: the window may hold failures
@@ -310,6 +332,16 @@ export function extractRunEvents(runs = [], state = {}) {
     const id = run.databaseId ?? run.id;
     if (id == null || !FAILED_CONCLUSIONS.has(run.conclusion)) continue;
     if (bootstrap && run !== newestCompleted) continue;
+    // A run-level `failure` may contain no failed job at all. Ask before saying so.
+    if (jobsOf && run.conclusion === "failure") {
+      let jobs = null;
+      try {
+        jobs = jobsOf(id);
+      } catch {
+        jobs = null;
+      }
+      if (runVerdict(jobs) === "no-failed-job") continue;
+    }
     // A startup failure almost always means the runner could not start the
     // job (billing, permissions): no code change fixes it, so it is grouped
     // and reported once instead of once per retried run.
@@ -884,10 +916,10 @@ export function extractEvents(
   state = {},
   // `mineRepo` is whether the polled repository is one this identity maintains;
   // `mine` above is the account-wide search feed. Two different facts.
-  { me = null, mineRepo = false, now = new Date() } = {},
+  { me = null, mineRepo = false, now = new Date(), jobsOf = null } = {},
 ) {
   const events = [
-    ...extractRunEvents(runs, state),
+    ...extractRunEvents(runs, state, { jobsOf }),
     ...extractPrEvents(prs, { me, mine: mineRepo }),
     ...extractReviewCommentEvents(reviews, { me, prs }),
     ...extractNotificationEvents(notifications),
@@ -1067,7 +1099,17 @@ export function pollOnce({
   const repoFact =
     typeof fetchRepo === "function" ? (fetchRepo()?.value ?? null) : null;
   const mineRepo = isMaintainer(repoFact, me);
-  const events = extractEvents(payload, state, { me, mineRepo, now }).filter(
+  // A run whose conclusion says `failure` is only reported when one of its jobs
+  // actually failed: GitHub also marks a run failed when a job was cancelled.
+  const jobsOf = (runId) => {
+    const result = ghJson(
+      ["api", `repos/${watchedRepo()}/actions/runs/${runId}/jobs`, "--jq", ".jobs[] | {name, conclusion}"],
+      { cwd: repoRoot },
+    );
+    if (!result?.ok) throw new Error(result?.reason ?? "jobs unavailable");
+    return Array.isArray(result.value) ? result.value : [];
+  };
+  const events = extractEvents(payload, state, { me, mineRepo, now, jobsOf }).filter(
     (event) => event.source !== "notification" || notificationNews(event, since, now),
   );
   const fresh = sortEvents(repeat ? events : diffEvents(events, state));

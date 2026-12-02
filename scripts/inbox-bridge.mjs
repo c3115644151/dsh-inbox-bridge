@@ -198,6 +198,13 @@ export function carriedPending(state, events, { now = Date.now(), maxAgeMs = 48 
 export function classify(events, state, options = {}) {
   const now = options.now ?? Date.now();
   const resurfaceMs = options.resurfaceMs ?? RESURFACE_MS;
+  // A fact delivered during a turn that has since ended has not reached anybody
+  // who acted on it: the turn was answering something else, and six hours is a
+  // long time to wait for a pull request in a repository the user maintains. When
+  // the host sees the session go idle it asks for one such re-raise, which treats
+  // the first delivery as due regardless of its age. `attempts` still caps the
+  // total at two, so this cannot become a loop.
+  const reRaise = options.reRaise === true;
   const pending = [];
   const delivered = [];
   const done = [];
@@ -217,7 +224,8 @@ export function classify(events, state, options = {}) {
       continue;
     }
     const at = Number.isFinite(Date.parse(entry.at)) ? Date.parse(entry.at) : now;
-    const stale = now - at >= resurfaceMs;
+    const fresh = reRaise && (entry.attempts ?? 1) <= 1;
+    const stale = now - at >= resurfaceMs || fresh;
     if (entry.status === "delivered" && (stale || event.kind === "infra")) {
       if (event.kind === "infra") done.push(event);
       // One resurface, then silence: an event that already reached the agent
@@ -410,7 +418,13 @@ export function pollOnce(root, options = {}) {
   const initial = readState(file);
   const settled = closeResolved(initial, events, { at, repos: snapshot.repos });
   const closed = autoDone(settled.state, events, at);
-  const groups = classify(events, closed.state, options);
+  const groups = classify(events, closed.state, {
+    ...options,
+    // Set by the host for the one poll after a session goes idle: a fact that was
+    // handed into a turn which has since ended deserves another attempt now, not
+    // six hours later.
+    reRaise: options.reRaise ?? process.env.INBOX_RE_RAISE === "1",
+  });
   // `classify` also settles events that stop asking; that decision has to be
   // written back, or the next poll reads them as delivered again.
   const quiet = groups.done.length > 0 ? transition(closed.state, groups.done, "done", at) : closed;

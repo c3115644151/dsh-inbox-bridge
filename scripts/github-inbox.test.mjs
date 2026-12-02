@@ -34,6 +34,7 @@ import {
   prRole,
   pullsArgs,
   runsArgs,
+  runVerdict,
   setRepo,
   watchedRepo,
   normalizeState,
@@ -1378,4 +1379,40 @@ test("the scope header is parsed in one place, including a colon inside a scope"
   assert.deepEqual(parseOauthScopes("X-OAuth-Scopes: repo, read:org\n"), ["repo", "read:org"]);
   assert.deepEqual(parseOauthScopes("no headers here"), []);
   assert.deepEqual(parseOauthScopes(null), []);
+});
+
+test("a run whose jobs were all cancelled is not a failure", () => {
+  // GitHub marks a whole run failed when one of its jobs is cancelled; every job
+  // in this one either succeeded or never ran. Reporting it as "CI failed" is the
+  // false alarm that teaches the reader to ignore the channel.
+  const run = {
+    databaseId: 46906485551,
+    name: "CI",
+    workflowName: "CI",
+    displayTitle: "CI",
+    conclusion: "failure",
+    headBranch: "main",
+    headSha: "40c3a33aa",
+    event: "schedule",
+    createdAt: "2026-12-02T14:46:15Z",
+    url: "https://github.com/x/y/actions/runs/1",
+  };
+  const jobs = [
+    { name: "install (ubuntu-latest)", conclusion: "success" },
+    { name: "test (windows-latest)", conclusion: "success" },
+    { name: "test (macos-latest, nightly)", conclusion: "cancelled" },
+  ];
+  assert.equal(runVerdict(jobs), "no-failed-job");
+  assert.deepEqual(extractRunEvents([run], {}, { jobsOf: () => jobs }), []);
+
+  // One genuinely failed job is still a failure, and still one event.
+  const failing = [...jobs.slice(0, 2), { name: "test (ubuntu-latest)", conclusion: "failure" }];
+  assert.equal(runVerdict(failing), "failed");
+  const events = extractRunEvents([run], {}, { jobsOf: () => failing });
+  assert.equal(events.length, 1);
+  assert.equal(events[0].kind, "ci");
+
+  // No job list to read (the call failed) keeps the old behaviour: report it.
+  assert.equal(runVerdict(null), "unknown");
+  assert.equal(extractRunEvents([run], {}, { jobsOf: () => { throw new Error("no jobs"); } }).length, 1);
 });
