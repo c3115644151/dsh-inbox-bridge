@@ -254,8 +254,13 @@ test("a device code fetched by the Host is still on screen when the panel reopen
 test("the takeover row offers detection, and every label it draws is a real string", () => {
   const { registered, walk, strings, nodes } = harness();
   for (const entry of registered) walk(entry.factory({ sessionId: "s1", compact: false }));
+  // Both locales: the harness inherits whatever language the host reports, and CI
+  // runs in en-US while a developer machine usually runs zh. Asserting one spelling
+  // would pass here and fail there — the failure says nothing about the product.
   const detect = nodes.find(
-    (node) => node.type === "button" && String(node.props?.children?.[0] ?? "").includes("检测本地仓库"),
+    (node) =>
+      node.type === "button" &&
+      ["检测本地仓库", "detect"].some((label) => String(node.props?.children?.[0] ?? "") === label),
   );
   assert.ok(detect, `the detect button was not rendered: ${strings.join(" | ")}`);
   assert.equal(detect.props.disabled, false, "detection must be available before anything is taken over");

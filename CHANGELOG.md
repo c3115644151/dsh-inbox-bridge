@@ -1,3 +1,7 @@
+## 未发布（等确认后定版本号）
+
+- **修复 3.5.0 引入的一条 CI 红灯：新增断言只认中文文案。** 症状：3.5.0 的 `test (ubuntu-latest)` 与 `test (windows-latest)` 在 `the takeover row offers detection, and every label it draws is a real string` 上失败，报 `the detect button was not rendered`；本地（zh）通过，CI（en-US）失败。根因：断言写死了「检测本地仓库」，而按钮文案随宿主语言切换。改动：断言同时接受 `检测本地仓库` 与 `detect`，与 PR #13 恢复 pending 标签时的跨 locale 写法一致。证据：本地 `node --test client.test.mjs` 3 条通过；反向验证——把两种语言的 `detect` 文案都改成占位串，该断言立刻失败（`the detect button was not rendered`），还原后通过。
+
 ## 3.5.0
 
 - **接管仓库在重启后不再被清空。** 症状（用户报告）：B 机上接管过的仓库每次重启 DSH 后清空，最初那条删除后再也回不来，于是没有会话维护任何仓库。根因：宿主关闭时逐条销毁会话上下文，与「用户关闭该会话」走同一条析构路径，而析构函数把该会话的订阅从覆盖层删掉——每次重启等于删一遍清单；会话 id 又不适合当记账单位（关闭会话、重启宿主、同目录新开对话都会换 id）。改动：手动接管同时记在会话名下（`sessionRepos`）与工作区名下（`workspaceRepos[<cwd>]`）；会话注册时若无自己的清单则继承工作区记录；析构只释放会话独占的部分（`subscriptionAfterClose`）。自动接管保持会话级，不扩散到同目录的其他会话。证据：新增「a takeover made from the panel outlives the session that made it」等 4 条测试；反向验证——把「保留工作区记录」改回「一律删除」，该测试立刻红。决策见 `docs/decisions.md` D-024。
