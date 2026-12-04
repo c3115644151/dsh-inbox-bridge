@@ -362,6 +362,12 @@ export function extractRunEvents(runs = [], state = {}, options = {}) {
       runId: id,
       group,
       scheduled,
+      // Which branch this run belongs to, and whether that branch is the one the
+      // repository keeps its ledger on. A run on a pull request's branch is the
+      // work of whoever is on that branch; a run on the default branch is the
+      // repository's own state, which is the maintainer's business.
+      branch: singleLine(run.headBranch ?? ""),
+      ledger: isLedgerBranch(run.headBranch),
       conclusion: run.conclusion,
       title: singleLine(run.displayTitle ?? run.name ?? ""),
       name: singleLine(run.name ?? ""),
@@ -390,6 +396,8 @@ export function extractRunEvents(runs = [], state = {}, options = {}) {
       label: String(latest.event ?? "") === "schedule" ? "Scheduled" : "CI",
       runId: id,
       conclusion: "success",
+      branch: singleLine(latest.headBranch ?? ""),
+      ledger: isLedgerBranch(latest.headBranch),
       group: `${singleLine(latest.workflowName ?? latest.name ?? "ci")}|${singleLine(
         latest.headBranch ?? "",
       )}`,
@@ -1414,12 +1422,27 @@ export function fetchRuns(cwd) {
 }
 
 /**
+ * The branch a repository keeps its ledger on. Runs here describe the repository
+ * itself: the maintainer is who acts on them. Runs on any other branch describe
+ * somebody's work in progress, and belong to the session on that branch.
+ */
+export const LEDGER_BRANCH = "main";
+
+/** Whether a run on this branch is the repository's own state rather than a PR's. */
+export function isLedgerBranch(branch) {
+  const name = typeof branch === "string" ? branch.trim() : "";
+  // A run with no branch is not attributable to anyone, so it stays with the
+  // repository: the maintainer is the only reader that certainly exists.
+  return name.length === 0 || name === LEDGER_BRANCH;
+}
+
+/**
  * Branches whose runs are worth reading: the default branch, plus the branches
  * of PRs this identity opened. Other people's feature branches stay out — their
  * failures are not this agent's work.
  */
 export function watchedBranches(prs = [], me = null) {
-  const branches = new Set(["main"]);
+  const branches = new Set([LEDGER_BRANCH]);
   for (const pr of Array.isArray(prs) ? prs : []) {
     const branch = pr?.headRefName;
     if (typeof branch !== "string" || branch.length === 0) continue;

@@ -29,6 +29,7 @@ import {
   formatEvent,
   isMaintainer,
   mentionsLogin,
+  isLedgerBranch,
   mineSearches,
   parseOauthScopes,
   prRole,
@@ -1415,4 +1416,30 @@ test("a run whose jobs were all cancelled is not a failure", () => {
   // No job list to read (the call failed) keeps the old behaviour: report it.
   assert.equal(runVerdict(null), "unknown");
   assert.equal(extractRunEvents([run], {}, { jobsOf: () => { throw new Error("no jobs"); } }).length, 1);
+});
+
+test("a run names its branch, and whether that branch is the repository's ledger", () => {
+  const run = (branch, id) => ({
+    databaseId: id,
+    name: "CI",
+    workflowName: "CI",
+    headBranch: branch,
+    headSha: "abcdef1234567",
+    conclusion: "failure",
+    createdAt: "2026-12-04T01:00:00Z",
+    url: `https://example.invalid/${id}`,
+    event: "push",
+  });
+  const events = extractRunEvents([run("feat-x", 1)], normalizeState({}));
+  assert.equal(events.length, 1);
+  assert.equal(events[0].branch, "feat-x");
+  assert.equal(events[0].ledger, false, "a pull request's branch is not the repository's ledger");
+
+  const onMain = extractRunEvents([run("main", 2)], normalizeState({}));
+  assert.equal(onMain[0].ledger, true);
+  // A run that names no branch cannot be attributed to a session; it stays with
+  // the repository, which is the only reader that certainly exists.
+  const unnamed = extractRunEvents([{ ...run(null, 3) }], normalizeState({}));
+  assert.equal(unnamed[0].branch, "");
+  assert.equal(unnamed[0].ledger, true);
 });

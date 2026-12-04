@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, isAbsolute } from "node:path";
 
-import { DEFAULT_ACK_HINT, admissionVerdict, audienceFor, buildMessage, buildUiPayload, checkLatestVersion, commandFailure, compareVersions, createScopeFixer, deliver, detectRepo, ensureDir, eventTier, filterUndelivered, formatEvents, formatOfflineNotice, hostRuntime, itemIdentity, keyOf, markReadVerdict, mergeConfig, overlayPreferences, roleAllowed, pollLabel, preferenceNext, repoFromInput, repoOf, repoOfKey, runCommand, sessionLabel, sessionTag, setupChecklist, probeSetup, profileDirFor, runtimeBinaries, updateSpec, subscriptionAfterClose, detectCandidates, startScopeFix, updateNotice, wakePlan, writeFailure } from "./index.js";
+import { DEFAULT_ACK_HINT, admissionVerdict, branchOf, audienceFor, buildMessage, buildUiPayload, checkLatestVersion, commandFailure, compareVersions, createScopeFixer, deliver, detectRepo, ensureDir, eventTier, filterUndelivered, formatEvents, formatOfflineNotice, hostRuntime, itemIdentity, keyOf, markReadVerdict, mergeConfig, overlayPreferences, roleAllowed, pollLabel, preferenceNext, repoFromInput, repoOf, repoOfKey, runCommand, sessionLabel, sessionTag, setupChecklist, probeSetup, profileDirFor, runtimeBinaries, updateSpec, subscriptionAfterClose, detectCandidates, startScopeFix, updateNotice, wakePlan, writeFailure } from "./index.js";
 
 const idle = { status: "idle" };
 const running = { status: "running" };
@@ -2138,4 +2138,59 @@ test("the profile that loads this checkout is the one an update may touch", () =
   // Two profiles do not list the plugin; the broken one must not stop the scan.
   assert.equal(slashed(dirs), "C:/home/.dsh/profiles/desktop");
   assert.equal(profileDirFor({ home: "C:/nowhere", readJson: () => null, exists: () => false }), null);
+});
+
+test("a pull request's branch is that author's work; the default branch is the ledger", () => {
+  // The distinction the report needed: every session here shares one GitHub login,
+  // so "who did this" cannot come from the event's author — it comes from the
+  // branch. A run on the default branch describes the repository; a run on a pull
+  // request's branch describes the branch, and belongs to the session on it.
+  assert.equal(eventTier({ kind: "ci", ledger: true }), "repo");
+  assert.equal(eventTier({ kind: "ci", ledger: false }), "item");
+  assert.equal(eventTier({ kind: "recovered", ledger: false }), "item");
+  assert.equal(eventTier({ kind: "recovered", ledger: true }), "repo");
+  // Sources that predate the field, and non-run kinds, keep their old tier.
+  assert.equal(eventTier({ kind: "ci" }), "repo");
+  assert.equal(eventTier({ kind: "security" }), "repo");
+});
+
+test("two sessions in one repository are told apart by the branch they are on", () => {
+  const keeper = { session: { id: "session-keeper", header: { cwd: "/repo" } }, status: "idle" };
+  const author = { session: { id: "session-author", header: { cwd: "/repo" } }, status: "idle" };
+  const options = {
+    repoNames: new Map([
+      [keyOf(keeper), "owner/repo"],
+      [keyOf(author), "owner/repo"],
+    ]),
+    branches: new Map([
+      [keyOf(keeper), "main"],
+      [keyOf(author), "feat-x"],
+    ]),
+    owns: (agent) => agent === keeper,
+  };
+  const audience = audienceFor("item", "owner/repo", [keeper, author], { ...options, branch: "feat-x" });
+  assert.deepEqual(audience, [keyOf(author)], "the maintainer must not be answered about someone else's branch");
+  // Same repository, working on the default branch: the maintainer, still alone.
+  const onMain = audienceFor("item", "owner/repo", [keeper, author], { ...options, branch: "main" });
+  assert.deepEqual(onMain, [keyOf(keeper)]);
+  // No branch on the fact (an issue, a comment): every session working there is a
+  // legitimate reader, and a second reader is better than a wrong recipient.
+  const unbranched = audienceFor("item", "owner/repo", [keeper, author], options);
+  assert.deepEqual(unbranched.sort(), [keyOf(author), keyOf(keeper)].sort());
+});
+
+test("the session's branch comes from its own checkout, and a detached HEAD names none", () => {
+  const agent = { session: { id: "session-b", header: { cwd: "/repo" } } };
+  const calls = [];
+  const read = (cwd) => {
+    calls.push(cwd);
+    return "feat-x";
+  };
+  const cache = new Map();
+  assert.equal(branchOf(agent, { cwd: "/repo" }, cache, 1_000, read), "feat-x");
+  // Cached: a second poll inside the window does not run git again.
+  assert.equal(branchOf(agent, { cwd: "/repo" }, cache, 2_000, read), "feat-x");
+  assert.deepEqual(calls, ["/repo"]);
+  // A read that fails is "no branch", never a throw into the poll.
+  assert.equal(branchOf({ session: { id: "session-c" } }, { cwd: "/repo" }, new Map(), 0, () => null), null);
 });

@@ -1056,6 +1056,8 @@ export function apply(ctx, config) {
   const recentlyDelivered = new Map();
   /** Per-agent `owner/name` of its session workspace, refreshed on a TTL. */
   const repoNames = new Map();
+  /** Per-agent branch that workspace has checked out, same window as `repoNames`. */
+  const branches = new Map();
   /** Wakeups taken since each agent's last human message, for `maxConsecutiveWakes`. */
   const wakeStreak = new Map();
   /** When each session last did anything; a wakeup needs `wakeAfterIdleMs` of quiet. */
@@ -1484,6 +1486,12 @@ export function apply(ctx, config) {
         const found = repoOf(agent, options, repoNames) ?? sessionReposOf(keyOf(agent))[0] ?? null;
         if (found) repoNames.set(keyOf(agent), found);
       }
+      // Which branch each session's checkout is on. Read once per window, and only
+      // for sessions whose workspace is the repository being routed.
+      for (const agent of roster) {
+        const id = keyOf(agent);
+        if (!branches.has(id)) branches.set(id, branchOf(agent, options, branches));
+      }
       const audienceOf = (event) => {
         const repo = event?.repo ?? repoOfKey(event?.key) ?? scoped.repo ?? null;
         const tier = eventTier(event);
@@ -1491,7 +1499,10 @@ export function apply(ctx, config) {
         // beats every inference about who is answered. Repository-tier facts are not
         // claimable, so a stale claim can never divert a CI failure.
         const claim = tier === "item" ? (prefs.claims ?? {})[itemIdentity(event?.key)] ?? null : null;
-        const cacheKey = `${tier}|${String(repo ?? "").toLowerCase()}|${claim ?? ""}`;
+        // The branch a fact names: a PR carries `headRefName`, a run carries
+        // `branch`. It is what separates two sessions in one repository.
+        const branch = tier === "item" ? (event?.branch ?? event?.headRefName ?? null) : null;
+        const cacheKey = `${tier}|${String(repo ?? "").toLowerCase()}|${claim ?? ""}|${branch ?? ""}`;
         if (!audiences.has(cacheKey)) {
           audiences.set(
             cacheKey,
@@ -1502,6 +1513,8 @@ export function apply(ctx, config) {
                   return sessionReposOf(keyOf(agent)).some((entry) => String(entry).toLowerCase() === wanted);
                 },
                 repoNames,
+                branches,
+                branch,
                 claim,
               }),
             ),
@@ -2315,6 +2328,44 @@ export function repoOf(agent, options, cache = new Map(), now = Date.now()) {
 }
 
 /**
+ * The branch a session's workspace has checked out, or `null` when it has none
+ * (a plain directory, a detached HEAD, no git). This is the only thing that tells
+ * two sessions in one repository apart: the GitHub identity is shared, the folder
+ * may be shared, but a checkout is on one branch at a time.
+ *
+ * Cached with the same window as `repoOf`: a branch changes on checkout, which is
+ * a deliberate act, and a stale answer only means one poll routes by the previous
+ * branch.
+ */
+export function branchOf(agent, options, cache = new Map(), now = Date.now(), read = readBranch) {
+  const id = keyOf(agent) ?? agent;
+  const hit = cache.get(id);
+  if (hit && now - hit.at < REPO_TTL_MS) return hit.branch;
+  const cwd = agent?.session?.header?.cwd ?? options?.cwd ?? DEFAULTS.cwd;
+  let branch = null;
+  try {
+    branch = read(cwd);
+  } catch {
+    branch = null;
+  }
+  cache.set(id, { branch, at: now });
+  return branch;
+}
+
+/** `git rev-parse --abbrev-ref HEAD` in `cwd`, or `null` when it is not a branch. */
+function readBranch(cwd) {
+  const answer = execFileSync("git", ["-C", String(cwd ?? "."), "rev-parse", "--abbrev-ref", "HEAD"], {
+    encoding: "utf8",
+    timeout: 5_000,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "ignore"],
+  }).trim();
+  // A detached HEAD answers "HEAD", which names no branch: that session cannot be
+  // told apart from another one in the same repository.
+  return answer && answer !== "HEAD" ? answer : null;
+}
+
+/**
  * Whether one event belongs in one session. Two facts decide it independently:
  * the session's workspace points at the repository the event came from, and the
  * host accepts the event's role. `role: "any"` always passes the role check —
@@ -2324,7 +2375,14 @@ export function repoOf(agent, options, cache = new Map(), now = Date.now()) {
 // ledger; item-tier facts answer whoever is working in that repository.
 export function eventTier(event = {}) {
   const kind = event?.kind ?? "";
-  return kind === "ci" || kind === "security" || kind === "recovered" ? "repo" : "item";
+  // A run says which branch it ran on (`ledger`, from `isLedgerBranch`): the
+  // default branch is the repository's own state and belongs to whoever maintains
+  // it; a pull request's branch is that author's work in progress and belongs to
+  // the session on that branch. Without the distinction, every session's push was
+  // reported to the maintainer — and to the session itself when it maintained the
+  // repository, which is an echo of its own action.
+  if (kind === "ci" || kind === "recovered") return event?.ledger === false ? "item" : "repo";
+  return kind === "security" ? "repo" : "item";
 }
 
 /**
@@ -2345,7 +2403,7 @@ export function audienceFor(
   tier,
   repo,
   agents = [],
-  { owns = () => false, repoNames = new Map(), claim = null } = {},
+  { owns = () => false, repoNames = new Map(), branches = new Map(), branch = null, claim = null } = {},
 ) {
   const key = (agent) => keyOf(agent);
   const wanted = String(repo ?? "").toLowerCase();
@@ -2359,6 +2417,17 @@ export function audienceFor(
   const working = agents.filter(
     (agent) => String(repoNames.get(key(agent)) ?? "").toLowerCase() === wanted,
   );
+  // Two sessions in one repository is the normal case on this machine: one pushed
+  // a branch and opened a pull request, the other maintains the repository from
+  // the default branch. The branch each one has checked out is what tells them
+  // apart, so a fact that names a branch goes to the sessions on it. Falling back
+  // to every session working there is safe: a wrong recipient is worse than a
+  // second reader, and the owner is the only certain reader when no checkout
+  // matches.
+  if (branch) {
+    const onBranch = working.filter((agent) => String(branches.get(key(agent)) ?? "") === branch);
+    if (onBranch.length > 0) return onBranch.map(key);
+  }
   if (working.length > 0) return working.map(key);
   const owners = agents.filter((agent) => owns(agent));
   if (owners.length > 0) return owners.map(key);
