@@ -1,4 +1,4 @@
-## 未发布（等确认后定版本号）
+## 3.6.1
 
 - **PR 的回音发给推送的那个会话，不再一律发给接管仓库的会话。** 症状（用户报告）：一个会话接管仓库、另一个会话在同一台机器上没接管它、往它推分支并开 PR，CI 结果却回到接管者；接管者给自己仓库开的 PR，结果又回到它自己，两边都不是动手的那一方。根因：本机所有会话共用一个 GitHub 身份，事件作者字段对每个会话都一样；而 CI 与 `recovered` 一律按仓库级处理，只发给接管者，PR 的 `headRefName` 虽已抓取却不参与归属。改动：CI 与恢复类事件带上 `branch` 与 `ledger`（`isLedgerBranch`：空分支或 `main` 为仓库自身的账，其余为某个分支的活），非 ledger 的降为条目级；条目级事实带分支时，归属先筛「同一仓库里、检出这个分支」的会话（`branchOf` → `git rev-parse --abbrev-ref HEAD`，与仓库名同一缓存窗口），筛不到才退回「在这个仓库里干活的会话」。证据：`npm run verify` **179 通过** + `docs:check` + `verify:install`；新增「a pull request's branch is that author's work; the default branch is the ledger」「two sessions in one repository are told apart by the branch they are on」「the session's branch comes from its own checkout…」与抓取侧「a run names its branch…」；**反向验证**——把 `eventTier` 改回「CI 一律仓库级」、以及去掉 `audienceFor` 的分支筛选，对应测试各自立刻变红（`.work/reverse-check-routing.mjs` 两次都「拦住」）。决策见 `docs/decisions.md` D-025。
 - 口径同轮更新：`docs/how-it-works.md` 的两级归属表把「默认分支 CI / PR 分支上的 CI」分开写，并说明「同一台机器只有一个身份，能区分的是分支」。
